@@ -302,9 +302,17 @@ fun TextKeyboardLayout(
     }
 
     LaunchedEffect(Unit) {
-        for (event in touchEventChannel) {
-            if (!isActive) break
-            controller.onTouchEventInternal(event)
+        var nextEvent: MotionEvent? = null
+        while (isActive) {
+            val event = nextEvent ?: touchEventChannel.receive()
+            nextEvent = null
+            if (event.actionMasked == MotionEvent.ACTION_MOVE && controller.isSwiping) {
+                nextEvent = touchEventChannel.tryReceive().getOrNull()
+            }
+            // If the swipe handling lags behind, skip outdated finger positions instead of replaying all of them
+            if (nextEvent?.actionMasked != MotionEvent.ACTION_MOVE) {
+                controller.onTouchEventInternal(event)
+            }
             event.recycle()
         }
     }
@@ -413,6 +421,9 @@ private class TextKeyboardLayoutController(
 
     lateinit var keyboard: TextKeyboard
     var size = Size.Zero
+
+    val isSwiping: Boolean
+        get() = selectionDrag != null || pointerMap.any { it.hasTriggeredGestureMove }
 
     val isGlideEnabled: Boolean get() = prefs.glide.enabled.get() && editorInstance.activeInfo.isRichInputEditor &&
         keyboardManager.activeState.keyVariation != KeyVariation.PASSWORD
@@ -822,6 +833,11 @@ private class TextKeyboardLayoutController(
 
     private fun handleDeleteSwipe(event: SwipeGesture.Event): Boolean {
         if (editorInstance.activeInfo.isRawInputEditor) return false
+        val pointer = pointerMap.findById(event.pointerId) ?: return false
+        if (event.type == SwipeGesture.Type.TOUCH_MOVE && pointer.hasTriggeredGestureMove && event.relUnitCountX == 0) {
+            // The selection would stay the same, avoid measuring the text again
+            return true
+        }
 
         return when (event.type) {
             SwipeGesture.Type.TOUCH_MOVE -> when (prefs.gestures.deleteKeySwipeLeft.get()) {

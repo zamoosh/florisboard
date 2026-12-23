@@ -164,6 +164,8 @@ class KeyboardManager(context: Context) : InputKeyEventReceiver {
                 updateActiveEvaluators()
             }
             editorInstance.activeContentFlow.collectIn(scope) { content ->
+                // The content is updated again once the mass selection has ended
+                if (editorInstance.massSelection.isActive) return@collectIn
                 resetSuggestions(content)
             }
             prefs.devtools.enabled.asFlow().collectLatestIn(scope) {

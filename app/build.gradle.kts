@@ -148,6 +148,7 @@ android {
 
         create("benchmark") {
             initWith(getByName("release"))
+            applicationIdSuffix = ".bench"
             signingConfig = signingConfigs.getByName("debug")
             matchingFallbacks += listOf("release")
         }

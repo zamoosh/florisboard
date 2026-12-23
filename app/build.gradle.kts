@@ -67,7 +67,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "dev.patrickgold.florisboard"
+        applicationId = "io.github.zamoosh.selectswipe"
         minSdk = projectMinSdk.toInt()
         targetSdk = projectTargetSdk.toInt()
         versionCode = projectVersionCode.toInt()
@@ -105,6 +105,19 @@ android {
         compose = true
     }
 
+    // Set by CI only, see .github/workflows/android.yml
+    val signingKeystoreFile = System.getenv("SIGNING_KEYSTORE_FILE")
+    signingConfigs {
+        if (signingKeystoreFile != null) {
+            create("release") {
+                storeFile = file(signingKeystoreFile)
+                storePassword = System.getenv("SIGNING_PASSWORD")
+                keyAlias = "release"
+                keyPassword = System.getenv("SIGNING_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         named("debug") {
             applicationIdSuffix = ".debug"
@@ -116,7 +129,7 @@ android {
             resValue("mipmap", "floris_app_icon", "@mipmap/ic_app_icon_debug")
             resValue("mipmap", "floris_app_icon_round", "@mipmap/ic_app_icon_debug_round")
             resValue("drawable", "floris_app_icon_foreground", "@drawable/ic_app_icon_debug_foreground")
-            resValue("string", "floris_app_name", "FlorisBoard Debug")
+            resValue("string", "floris_app_name", "Select Swipe Keyboard Debug")
         }
 
         create("beta") {
@@ -130,10 +143,12 @@ android {
             resValue("mipmap", "floris_app_icon", "@mipmap/ic_app_icon_beta")
             resValue("mipmap", "floris_app_icon_round", "@mipmap/ic_app_icon_beta_round")
             resValue("drawable", "floris_app_icon_foreground", "@drawable/ic_app_icon_beta_foreground")
-            resValue("string", "floris_app_name", "FlorisBoard Beta")
+            resValue("string", "floris_app_name", "Select Swipe Keyboard Beta")
         }
 
         named("release") {
+            // Without the permanent key the APK is only suitable for testing
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
             versionNameSuffix = projectVersionNameSuffix
 
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
@@ -143,7 +158,7 @@ android {
             resValue("mipmap", "floris_app_icon", "@mipmap/ic_app_icon_stable")
             resValue("mipmap", "floris_app_icon_round", "@mipmap/ic_app_icon_stable_round")
             resValue("drawable", "floris_app_icon_foreground", "@drawable/ic_app_icon_stable_foreground")
-            resValue("string", "floris_app_name", "@string/app_name")
+            resValue("string", "floris_app_name", "Select Swipe Keyboard")
         }
 
         create("benchmark") {

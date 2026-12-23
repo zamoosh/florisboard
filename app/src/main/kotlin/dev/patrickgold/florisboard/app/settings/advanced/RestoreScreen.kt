@@ -123,7 +123,8 @@ fun RestoreScreen() = FlorisScreen {
                     workspace.metadata.versionCode != BuildConfig.VERSION_CODE -> {
                         R.string.backup_and_restore__restore__metadata_warn_different_version
                     }
-                    !workspace.metadata.packageName.startsWith(Restore.PACKAGE_NAME) -> {
+                    !workspace.metadata.packageName.startsWith(Restore.PACKAGE_NAME) &&
+                        workspace.metadata.packageName != BuildConfig.APPLICATION_ID -> {
                         R.string.backup_and_restore__restore__metadata_warn_different_vendor
                     }
                     else -> null

@@ -33,6 +33,7 @@ Tests use `kotlin.test` on JUnit 5. Judge performance on a release build only: d
 
 - The tag must be `v` + `projectVersionName` from `gradle.properties`, or the build fails. Raise `projectVersionCode` for every release.
 - The signing key comes from the repository secrets `SIGNING_KEYSTORE_BASE64` and `SIGNING_PASSWORD`. Without them, branch builds are signed with a throwaway debug key and tag builds fail.
+- Empty commits do not start a build, because of the `paths-ignore` filter. Push a real change or re-run the workflow on GitHub.
 - Changing the application ID or the signing key breaks updates for everyone who has the app installed.
 
 ## Modules

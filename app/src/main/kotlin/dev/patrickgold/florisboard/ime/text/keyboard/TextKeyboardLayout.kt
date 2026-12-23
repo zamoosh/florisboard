@@ -19,6 +19,7 @@ package dev.patrickgold.florisboard.ime.text.keyboard
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.animation.AccelerateInterpolator
 import androidx.compose.foundation.border
@@ -70,6 +71,7 @@ import dev.patrickgold.florisboard.ime.popup.ExceptionsForKeyCodes
 import dev.patrickgold.florisboard.ime.popup.PopupUiController
 import dev.patrickgold.florisboard.ime.popup.rememberPopupUiController
 import dev.patrickgold.florisboard.ime.text.gestures.GlideTypingGesture
+import dev.patrickgold.florisboard.ime.text.gestures.SelectionDrag
 import dev.patrickgold.florisboard.ime.text.gestures.SwipeAction
 import dev.patrickgold.florisboard.ime.text.gestures.SwipeGesture
 import dev.patrickgold.florisboard.ime.text.key.KeyCode
@@ -84,6 +86,7 @@ import dev.patrickgold.florisboard.lib.devtools.LogTopic
 import dev.patrickgold.florisboard.lib.devtools.flogDebug
 import dev.patrickgold.florisboard.lib.observeAsTransformingState
 import dev.patrickgold.florisboard.lib.toIntOffset
+import dev.patrickgold.florisboard.lib.util.ViewUtils
 import dev.patrickgold.jetpref.datastore.model.observeAsState
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.onFailure
@@ -399,6 +402,7 @@ private class TextKeyboardLayoutController(
 
     private var initSelectionStart: Int = 0
     private var initSelectionEnd: Int = 0
+    private var selectionDrag: SelectionDrag? = null
     var isGliding by mutableStateOf(false)
 
     val glideTypingDetector = GlideTypingGesture.Detector(context)
@@ -416,6 +420,7 @@ private class TextKeyboardLayoutController(
     fun onTouchEventInternal(event: MotionEvent) {
         flogDebug { "event=$event" }
         swipeGestureDetector.onTouchEvent(event)
+        if (handleSelectionDrag(event)) return
         if (isGlideEnabled && keyboard.mode == KeyboardMode.CHARACTERS) {
             val glidePointer = pointerMap.findById(0)
             val isNotBlocked = glidePointer?.hasTriggeredLongPress != true
@@ -547,6 +552,64 @@ private class TextKeyboardLayoutController(
         }
     }
 
+    /**
+     * Handles selecting text with a second finger while the space bar is held.
+     *
+     * @return True if the event has been consumed. Once started, all events are consumed until all fingers are lifted.
+     */
+    private fun handleSelectionDrag(event: MotionEvent): Boolean {
+        val pointerIndex = event.actionIndex
+        val pointerId = event.getPointerId(pointerIndex)
+        if (event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
+            val drag = selectionDrag ?: beginSelectionDrag(event) ?: return false
+            // Without the space bar finger the gesture is over, ignore new fingers
+            if (pointerMap.any() && drag.start(pointerId, event.getX(pointerIndex), event.getY(pointerIndex))) {
+                inputFeedbackController?.keyLongPress(TextKeyData.SPACE)
+            }
+            return true
+        }
+        val drag = selectionDrag ?: return false
+        when (event.actionMasked) {
+            MotionEvent.ACTION_MOVE -> if (pointerMap.any()) {
+                for (index in 0 until event.pointerCount) {
+                    val (chars, lines) = drag.move(event.getPointerId(index), event.getX(index), event.getY(index))
+                    if (chars == 0 && lines == 0) continue
+                    val shift = editorInstance.meta(shift = true)
+                    val charKey = if (chars < 0) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT
+                    val lineKey = if (lines < 0) KeyEvent.KEYCODE_DPAD_UP else KeyEvent.KEYCODE_DPAD_DOWN
+                    editorInstance.sendDownUpKeyEvent(charKey, shift, abs(chars))
+                    editorInstance.sendDownUpKeyEvent(lineKey, shift, abs(lines))
+                    inputFeedbackController?.gestureMovingSwipe(TextKeyData.SPACE)
+                }
+            }
+            MotionEvent.ACTION_POINTER_UP -> {
+                drag.stop(pointerId)
+                pointerMap.removeById(pointerId)
+            }
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                pointerMap.clear()
+                selectionDrag = null
+                editorInstance.massSelection.end()
+                // A new gesture must be handled normally even if the end of the last one has been missed
+                return event.actionMasked != MotionEvent.ACTION_DOWN
+            }
+        }
+        return true
+    }
+
+    private fun beginSelectionDrag(event: MotionEvent): SelectionDrag? {
+        val spacePointer = pointerMap.singleOrNull() ?: return null
+        val code = spacePointer.initialKey?.computedData?.code
+        if (code != KeyCode.SPACE && code != KeyCode.CJK_SPACE) return null
+        // When typing fast the next key often goes down before the space bar is released, thus require a longer hold
+        val isHeld = event.eventTime - spacePointer.downTime >= prefs.keyboard.longPressDelay.get()
+        if (!isHeld && !spacePointer.hasTriggeredGestureMove) return null
+        swipeGestureDetector.onTouchCancel(event, spacePointer)
+        onTouchCancelInternal(event, spacePointer)
+        editorInstance.massSelection.begin()
+        return SelectionDrag(ViewUtils.dp2px(10f), ViewUtils.dp2px(28f)).also { selectionDrag = it }
+    }
+
     private fun onTouchDownInternal(event: MotionEvent, pointer: TouchPointer) {
         flogDebug(LogTopic.TEXT_KEYBOARD_VIEW) { "pointer=$pointer" }
 
@@ -603,6 +666,7 @@ private class TextKeyboardLayoutController(
             key.isPressed = true
             if (pointer.initialKey == null) {
                 pointer.initialKey = key
+                pointer.downTime = event.eventTime
             }
             pointer.activeKey = key
             initSelectionStart = editorInstance.activeContent.selection.start
@@ -980,6 +1044,7 @@ private class TextKeyboardLayoutController(
 
     private class TouchPointer : Pointer() {
         var initialKey: TextKey? = null
+        var downTime: Long = 0L
         var activeKey: TextKey? = null
         var hasTriggeredGestureMove: Boolean = false
         var hasTriggeredLongPress: Boolean = false
@@ -989,6 +1054,7 @@ private class TextKeyboardLayoutController(
         override fun reset() {
             super.reset()
             initialKey = null
+            downTime = 0L
             activeKey = null
             hasTriggeredGestureMove = false
             hasTriggeredLongPress = false

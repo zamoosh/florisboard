@@ -318,7 +318,8 @@ abstract class FlorisPreferenceModel : PreferenceModel() {
         )
         val spaceBarLongPress = enum(
             key = "gestures__space_bar_long_press",
-            default = SwipeAction.SHOW_INPUT_METHOD_PICKER,
+            // Any other action would interrupt holding the space bar for selecting text with a second finger
+            default = SwipeAction.NO_ACTION,
         )
         val deleteKeySwipeLeft = enum(
             key = "gestures__delete_key_swipe_left",

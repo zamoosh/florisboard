@@ -29,6 +29,7 @@ import androidx.compose.ui.input.pointer.changedToDown
 import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.fastAll
@@ -36,6 +37,7 @@ import androidx.compose.ui.util.fastCoerceAtLeast
 import androidx.compose.ui.util.fastCoerceIn
 import androidx.compose.ui.util.fastFold
 import androidx.compose.ui.util.fastForEach
+import androidx.compose.ui.util.fastMap
 import dev.patrickgold.florisboard.app.FlorisPreferenceStore
 import dev.patrickgold.florisboard.ime.keyboard3.ImeController
 import dev.patrickgold.florisboard.ime.keyboard3.LocalImeController
@@ -114,6 +116,8 @@ class PointerTracker(
     val interactionController: InteractionController,
     val showSimplePopups: Boolean,
     val peekDistanceSqMin: Float,
+    val cursorStartDistanceSqMin: Float,
+    val cursorStepSize: Size,
 ) {
     private val mutationGuard = Mutex()
 
@@ -128,12 +132,22 @@ class PointerTracker(
 
     private var lastUpKeyState: LastUpKey? = null
 
+    private var cursorDrag: CursorDrag? = null
+
     suspend fun mutateLocked(action: suspend PointerTracker.() -> Unit) {
         mutationGuard.withLock { action() }
     }
 
     context(scope: CoroutineScope)
     suspend fun handleDown(down: PointerInputChange, size: IntSize) {
+        val drag = cursorDrag ?: startCursorDragIfSpaceHeld(down)
+        if (drag != null) {
+            if (drag.startSelecting(down.id, down.position)) {
+                interactionController.performFeedback(InteractionKind.LongPress)
+            }
+            return
+        }
+
         val lastUpKey = lastUpKeyState
 
         trackedPeekPointer.value?.let { trackedPointer ->
@@ -270,7 +284,48 @@ class PointerTracker(
         }
     }
 
+    /**
+     * Starts cursor control if a second finger goes down while the space bar is held. A short hold is not enough, as
+     * the next key often goes down before the space bar is released when typing fast.
+     */
+    private fun startCursorDragIfSpaceHeld(down: PointerInputChange): CursorDrag? {
+        val trackedPointer = trackedOutputPointer.value ?: return null
+        val heldMillis = down.uptimeMillis - trackedPointer.down.uptimeMillis
+        val longPressTimeout = interactionController.activeTimingOptions.value.longPressTimeout
+        if (heldMillis < longPressTimeout.inWholeMilliseconds) return null
+        return startCursorDrag(trackedPointer, trackedPointer.down.position)
+    }
+
+    private fun startCursorDrag(trackedPointer: TrackedPointer.Output, position: Offset): CursorDrag? {
+        if (trackedPointer.downKey.attrs.output != InteractionTimingOptions.ASCII_SPACE ||
+            trackedPointer.downKey.multiTapKeys.isNotEmpty() ||
+            trackedPointer.longPress.shouldShowExtendedPopup() ||
+            trackedPeekPointer.value != null
+        ) {
+            return null
+        }
+        trackedPointer.longPress.extendedJob?.cancel()
+        return CursorDrag(trackedPointer.id, position, cursorStepSize).also { cursorDrag = it }
+    }
+
     suspend fun handleMove(move: PointerInputChange, size: IntSize) {
+        cursorDrag?.let { drag ->
+            val steps = drag.move(move.id, move.position)
+            if (steps != IntOffset.Zero) {
+                imeController.updateState {
+                    moveCursor(steps.x, steps.y, drag.isSelecting)
+                }
+                interactionController.performFeedback(InteractionKind.TextHandleMove)
+            }
+            return
+        }
+        trackedOutputPointer.value?.takeIf { it.id == move.id }?.let { trackedPointer ->
+            val distanceSq = (move.position - trackedPointer.down.position).getDistanceSquared()
+            if (distanceSq >= cursorStartDistanceSqMin && startCursorDrag(trackedPointer, move.position) != null) {
+                interactionController.performFeedback(InteractionKind.LongPress)
+                return
+            }
+        }
         trackedPeekPointer.value?.takeIf { it.id == move.id }?.let { trackedPointer ->
             val distanceSq = (move.position - trackedPointer.down.position).getDistanceSquared()
             if (trackedPointer.peekLine != null || distanceSq >= peekDistanceSqMin) {
@@ -305,6 +360,15 @@ class PointerTracker(
 
     context(scope: CoroutineScope)
     suspend fun handleUp(up: PointerInputChange, size: IntSize) {
+        cursorDrag?.let { drag ->
+            if (up.id == drag.spacePointerId) {
+                cancelOutput()
+                lastUpKeyState = null
+            } else {
+                drag.stopSelecting(up.id)
+            }
+            return
+        }
         trackedPeekPointer.value?.takeIf { it.id == up.id }?.let { trackedPointer ->
             imeController.updateState {
                 trackedPointer.peekKey?.attrs?.output?.let { emit(it) }
@@ -359,6 +423,7 @@ class PointerTracker(
     }
 
     suspend fun cancelNonPresent(changes: List<PointerInputChange>) {
+        cursorDrag?.stopSelectingIfNotIn(changes.fastMap { it.id })
         trackedPeekPointer.value?.id?.let { id ->
             if (changes.fastAll { it.id != id }) {
                 cancelPeek()
@@ -390,6 +455,7 @@ class PointerTracker(
     }
 
     private suspend fun cancelOutput() {
+        cursorDrag = null
         cancelMultiTap()
         val trackedPointer = trackedOutputPointer.getAndUpdate { null } ?: return
         trackedPointer.longPress.extendedJob?.cancel()
@@ -449,8 +515,14 @@ fun rememberPointerTracker(
     // TODO make configurable
     val peekDistanceSqMin = with(density) { 30.dp.toPx().pow(2) }
 
+    val cursorStartDistanceSqMin = with(density) { 16.dp.toPx().pow(2) }
+    val cursorStepSize = with(density) { Size(10.dp.toPx(), 28.dp.toPx()) }
+
     val pointerTracker = remember(touchKeyboard, showSimplePopups) {
-        PointerTracker(touchKeyboard, imeController, interactionController, showSimplePopups, peekDistanceSqMin)
+        PointerTracker(
+            touchKeyboard, imeController, interactionController, showSimplePopups, peekDistanceSqMin,
+            cursorStartDistanceSqMin, cursorStepSize,
+        )
     }
 
     return pointerTracker

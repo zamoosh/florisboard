@@ -531,6 +531,17 @@ class ImeController(
             state.editor.performEditorAction(action)
         }
 
+        /**
+         * Moves the cursor by the given number of characters (left/right) and lines (up/down). If [select] is true, the
+         * moving end of the selection is moved instead.
+         */
+        fun moveCursor(chars: Int, lines: Int, select: Boolean) {
+            val horizontalKey = if (chars < 0) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT
+            val verticalKey = if (lines < 0) KeyEvent.KEYCODE_DPAD_UP else KeyEvent.KEYCODE_DPAD_DOWN
+            state.editor.sendArrowKeys(horizontalKey, abs(chars), select)
+            state.editor.sendArrowKeys(verticalKey, abs(lines), select)
+        }
+
         fun emitCandidate(candidate: SuggestionCandidate) {
 //            scope.launch {
 //                candidate.sourceProvider?.notifySuggestionAccepted(subtypeManager.activeSubtype, candidate)

@@ -20,6 +20,7 @@ import android.content.ClipDescription
 import android.content.ContentUris
 import android.content.Intent
 import android.os.SystemClock
+import android.text.TextDirectionHeuristics
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.inputmethod.InputConnection
@@ -238,6 +239,45 @@ open class ImeEditor(
         return true
     }
 
+    /**
+     * Sends an arrow key [count] times. With [select] the shift key is held down meanwhile, as Android's text views
+     * ignore the meta state of the arrow key itself and only track the shift key events.
+     */
+    fun sendArrowKeys(keyCode: Int, count: Int, select: Boolean) {
+        val ic = ic.get() ?: return
+        if (count == 0) return
+        if (!select) {
+            repeat(count) {
+                if (!canMoveCursor(ic, keyCode)) return
+                sendDownUpKeyEvent(keyCode)
+            }
+            return
+        }
+        val shiftDownTime = SystemClock.uptimeMillis()
+        ic.sendDownKeyEvent(KeyEvent.KEYCODE_SHIFT_LEFT, meta(shift = true), shiftDownTime)
+        repeat(count) { sendDownUpKeyEvent(keyCode, meta(shift = true)) }
+        ic.sendUpKeyEvent(KeyEvent.KEYCODE_SHIFT_LEFT, 0, shiftDownTime, SystemClock.uptimeMillis())
+    }
+
+    /**
+     * Arrow keys that cannot move the cursor any further move the focus out of the text field, so these must not be
+     * sent at the edges of the text.
+     */
+    private fun canMoveCursor(ic: InputConnection, keyCode: Int): Boolean {
+        if (info.isRawInputEditor) return true
+        if (!ic.getSelectedText(0).isNullOrEmpty()) return true
+        val before = ic.getTextBeforeCursor(EDGE_CONTEXT_CHARS, 0) ?: return true
+        val after = ic.getTextAfterCursor(EDGE_CONTEXT_CHARS, 0) ?: return true
+        val text = before.toString() + after
+        val isRtl = TextDirectionHeuristics.FIRSTSTRONG_LTR.isRtl(text, 0, text.length)
+        val isForward = when (keyCode) {
+            KeyEvent.KEYCODE_DPAD_LEFT -> isRtl
+            KeyEvent.KEYCODE_DPAD_RIGHT -> !isRtl
+            else -> keyCode == KeyEvent.KEYCODE_DPAD_DOWN
+        }
+        return if (isForward) after.isNotEmpty() else before.isNotEmpty()
+    }
+
     override fun setComposition(newComposition: K3TextRange?) {
         val ic = ic.get() ?: return
         if (newComposition == null || newComposition.isCollapsed()) {
@@ -265,6 +305,8 @@ open class ImeEditor(
     }
 
     companion object {
+        private const val EDGE_CONTEXT_CHARS = 32
+
         /**
          * The input connection update cursor flags.
          *

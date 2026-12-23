@@ -71,6 +71,7 @@ import org.k3lp.runtime.K3TextRange
 import java.lang.ref.WeakReference
 import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
+import kotlin.math.abs
 
 /**
  * Provides the [ImeController] instance this composition tree is associated with.
